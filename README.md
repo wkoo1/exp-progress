@@ -2,11 +2,10 @@
 
 A lightweight, read-only terminal monitor for background experiments (ML training, evaluation, sweeps, and batch jobs).
 
-- **Zero-code tracking**: start your experiment as usual, open `xp`, and press **`A`** (or run `xp scan`) to auto-discover running GPU/Python jobs, track PIDs, elapsed time, VRAM, and redirected log files—no code changes required.
-- **Exact progress bars when you want them**: optionally write a tiny atomic `status.json` (or use the included `ProgressWriter`) for live percentage bars, ETA, metrics, result tables, and queues.
+- **Zero-code tracking**: start your experiment as usual, open `xp`, and press **`A`** (or run `xp scan`) to auto-discover running GPU/Python jobs, track PIDs, elapsed time, VRAM (GiB), and redirected logs—no code changes required.
+- **Exact progress bars & smart logs**: optionally write a tiny atomic `status.json` (or use `ProgressWriter`) for live bars, ETA, aligned metric tables, and queues. Logs auto-strip ANSI codes, collapse `\r` progress bars, highlight errors/warnings, and surface failure causes directly in the overview.
 - **Zero required dependencies**: runs on the Python standard library (`curses`, `json`, `os`). Optionally install `psutil` for CPU/RAM and process-tree VRAM metrics.
-- **Non-intrusive by design**: no background daemon, zero GPU memory usage, never sends signals to your jobs. Quitting `xp` (`Q`/`Ctrl+C`) or removing entries (`D`/`X`/`xp forget`) never stops an experiment or deletes its files.
-- **Cross-platform**: works on Linux and macOS, SSH sessions, `tmux`/`screen`, and read-only sandboxes.
+- **Non-intrusive & cross-platform**: no daemon, zero GPU memory usage, never signals your jobs. Works on Linux/macOS, SSH, `tmux`/`screen`, and read-only sandboxes.
 
 ## Installation
 
@@ -22,12 +21,10 @@ With optional CPU/RAM and process-tree VRAM support (`psutil`):
 pip install "exp-progress[system] @ git+https://github.com/wkoo1/exp-progress.git"
 ```
 
-Or install locally / from a built wheel (useful on offline servers):
+Or install locally (useful on offline servers):
 
 ```bash
 pip install --user .
-# or:
-pip install --user dist/exp_progress-0.1.0-py3-none-any.whl
 ```
 
 ## Quick Start
@@ -71,7 +68,7 @@ xp -1               # Static snapshot (great for scripts or non-TTY)
 xp -g               # GPU, CPU, RAM, and per-job disk / VRAM
 xp -r resnet50      # Metrics and result tables
 xp -q               # Queue and stage status
-xp -l resnet50      # Tail recent log lines (reads last 64 KB only)
+xp -l resnet50      # Tail recent log lines with progress summary & error highlight
 xp forget resnet50  # Remove one entry from xp
 xp prune            # Remove all completed / exited entries
 xp clear            # Remove all entries (processes, files & logs stay intact)
@@ -81,21 +78,17 @@ xp clear            # Remove all entries (processes, files & logs stay intact)
 
 | Key | Action |
 | --- | --- |
-| `A` | Auto-scan and register running tasks on this machine |
-| `D` | Delete the currently selected entry (asks `[y/N]` confirmation) |
-| `X` | Clear entries: `[c]` completed only, `[a]` all entries, `[Esc]` cancel |
-| `1`-`9` | Open experiment detail by overview index |
+| `1`-`9` / `Enter` | Open selected experiment details (adaptive recent logs) |
 | `0` / `Esc` | Return to overview |
-| `Up` / `Down` | Move selection (overview) or switch experiment |
-| `Enter` | Open selected experiment details |
-| `G` | System resources (GPU, CPU, RAM, disk) |
-| `S` | Metrics and result tables |
-| `T` | Queue and stages |
-| `L` | Recent log lines |
-| `PgUp` / `PgDn` | Scroll page |
-| `R` | Refresh immediately |
-| `H` / `?` | Toggle help |
-| `Q` / `Ctrl+C` | Quit monitor (experiments keep running) |
+| `Up` / `Down` | Move selection or switch experiment |
+| `G` / `S` / `T` / `L` | Switch to Resources / Results / Queue / Logs |
+| `V` | Toggle single experiment vs. all experiments (in `S`/`T`/`L`) |
+| `E` | Filter logs to errors & warnings only |
+| `A` | Auto-scan and register running tasks on this machine |
+| `D` / `X` | Delete selected entry / clear completed or all entries |
+| `Space` | Pause / resume auto-refresh |
+| `j` / `k`, `PgUp` / `PgDn`, `Home` / `End` | Scroll lines, pages, or jump to top / bottom |
+| `R` / `H` / `Q` | Refresh now / toggle help / quit (experiments keep running) |
 
 ## `status.json` Schema
 

@@ -6,6 +6,7 @@ import argparse
 import curses
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -39,6 +40,12 @@ ISOLATED = is_isolated()
 ACTIVE = {"running", "training", "preflight", "starting", "evaluating", "validating", "in_progress"}
 WAIT_STATES = {"waiting", "queued", "pending"}
 BLOCKS = " ▏▎▍▌▋▊▉█"
+_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+_LOG_ERR_RE = re.compile(
+    r"traceback|out of memory|\b(?:error|exception|critical|fatal|oom|killed|segfault|assert(?:ion)?error|runtimeerror|valueerror|keyerror|typeerror|nan)\b",
+    re.IGNORECASE,
+)
+_LOG_WARN_RE = re.compile(r"\b(?:warn|warning|deprecated|retry|retrying|timeout|stalled)\b", re.IGNORECASE)
 
 VIEWS = {
     "o": "Overview",
@@ -51,20 +58,22 @@ VIEWS = {
 }
 
 FOOT_FULL = [
-    "[1-9] Detail  [0] Overview  [G] Res  [S] Results  [T] Queue  [L] Logs",
-    "[Up/Dn] Select  [Enter] Open  [A] Scan  [D] Delete  [X] Clear  [R] Refresh  [H] Help  [Q] Quit",
+    "[1-9] Detail  [0] Overview  [G] Res  [S] Results  [T] Queue  [L] Logs  [V] All/One  [E] Errs",
+    "[Up/Dn] Select  [Enter] Open  [A] Scan  [D] Del  [X] Clear  [Space] Pause  [R] Refresh  [H] Help  [Q] Quit",
 ]
-FOOT_MID = ["0 Over  G Res  S Res  T Q  L Log", "A Scan  D Del  X Clear  H Help  Q Quit"]
-FOOT_MIN = ["A Scan  D Del  X Clear  H Help  Q Quit"]
+FOOT_MID = ["0 Over  G Res  S Res  T Q  L Log  V All  E Err", "A Scan  D Del  X Clr  Space  R Ref  H Help  Q Quit"]
+FOOT_MIN = ["L Log  E Err  A Scan  D Del  X Clr  H Help  Q Quit"]
 
 GUIDE = [
     "1-9        Open experiment by index     0 / Esc    Back to overview",
     "Up / Down  Move selection               Enter      Open details",
-    "A          Auto-scan running tasks      D          Delete selected entry",
-    "X          Clear (completed / all)      R          Refresh now",
     "G          GPU, CPU, RAM, Disk          S          Metrics & tables",
     "T          Queue & stages               L          Recent log lines",
-    "PgUp/PgDn  Scroll page                  H / ?      Toggle help",
+    "V          Toggle single / all jobs     E          Filter errors & warnings",
+    "A          Auto-scan running tasks      D          Delete selected entry",
+    "X          Clear (completed / all)      Space      Pause / resume refresh",
+    "j / k      Scroll lines  PgUp / PgDn    Home / End Jump top / bottom",
+    "R          Refresh now                  H / ?      Toggle help",
     "Q / Ctrl+C Quit monitor (jobs keep running; deleting entries never stops jobs)",
     "",
     "xp                  Interactive monitor  xp NAME       Single job details",
@@ -156,24 +165,164 @@ def mini_bar(ratio: float, width: int = 10) -> str:
     return f"[{smooth_bar(ratio, width)}]"
 
 
-def format_metrics(status: dict[str, Any]) -> str:
+def _fmt_metric_val(v: Any) -> str:
+    if isinstance(v, bool):
+        return str(v)
+    if isinstance(v, float):
+        if not math.isfinite(v):
+            return str(v)
+        if abs(v) >= 100:
+            return f"{v:.2f}"
+        return f"{v:.4f}".rstrip("0").rstrip(".")
+    return str(v)
+
+
+def _pad_col(text: str, width: int, right: bool = False) -> str:
+    pad = max(0, width - disp_width(text))
+    return (" " * pad + text) if right else (text + " " * pad)
+
+
+def metrics_rows(status: dict[str, Any], width: int, brief: bool = False) -> list[tuple[str, str]]:
     data = status.get("metrics") or status.get("results")
-    if isinstance(data, dict):
-        return "   ".join(
-            f"{k} {v}" for k, v in data.items() if isinstance(v, (int, float, str)) and not isinstance(v, bool)
-        )
+    if not isinstance(data, dict) or not data:
+        return []
+    scalars = [
+        (str(k), _fmt_metric_val(v))
+        for k, v in data.items()
+        if isinstance(v, (int, float, str)) and not isinstance(v, bool)
+    ]
+    nested = [(str(k), v) for k, v in data.items() if isinstance(v, dict) and v]
+    lines: list[tuple[str, str]] = []
+    if scalars:
+        if brief:
+            items = [f"{k} {v}" for k, v in scalars]
+            max_line = max(24, width - 6)
+            cur: list[str] = []
+            cur_w = 0
+            for item in items:
+                iw = disp_width(item)
+                if cur and (len(cur) >= 4 or cur_w + 3 + iw > max_line):
+                    lines.append(("   ".join(cur), "normal"))
+                    cur, cur_w = [item], iw
+                else:
+                    cur.append(item)
+                    cur_w = iw if len(cur) == 1 else cur_w + 3 + iw
+            if cur:
+                lines.append(("   ".join(cur), "normal"))
+        else:
+            kw = max(6, max(disp_width(k) for k, _ in scalars))
+            vw = max(5, max(disp_width(v) for _, v in scalars))
+            lines.append((f"{_pad_col('Metric', kw)}   {_pad_col('Value', vw, True)}", "dim"))
+            for k, v in scalars:
+                lines.append((f"{_pad_col(k, kw)}   {_pad_col(v, vw, True)}", "normal"))
+    if nested:
+        cols: list[str] = []
+        for _, sub in nested:
+            for ck, cv in sub.items():
+                if isinstance(cv, (int, float, str)) and not isinstance(cv, bool) and str(ck) not in cols:
+                    cols.append(str(ck))
+        if cols:
+            if brief:
+                for rk, sub in nested:
+                    parts = [
+                        f"{c} {_fmt_metric_val(sub[c])}"
+                        for c in cols[:4]
+                        if c in sub and isinstance(sub[c], (int, float, str)) and not isinstance(sub[c], bool)
+                    ]
+                    if parts:
+                        lines.append((f"{rk}  " + "   ".join(parts), "normal"))
+            else:
+                if lines:
+                    lines.append(("", "normal"))
+                rw = max(6, max(disp_width(rk) for rk, _ in nested))
+                cws = {
+                    c: max(
+                        disp_width(c),
+                        max((disp_width(_fmt_metric_val(sub[c])) for _, sub in nested if c in sub), default=1),
+                    )
+                    for c in cols
+                }
+                hdr = _pad_col("", rw) + "".join("   " + _pad_col(c, cws[c], True) for c in cols)
+                lines.append((hdr, "dim"))
+                for rk, sub in nested:
+                    row_txt = _pad_col(rk, rw) + "".join(
+                        "   " + _pad_col(_fmt_metric_val(sub[c]) if c in sub else "—", cws[c], True) for c in cols
+                    )
+                    lines.append((row_txt, "normal"))
+    return lines
+
+
+def ago_str(sec: int) -> str:
+    sec = max(0, int(sec))
+    if sec < 60:
+        return f"{sec}s ago"
+    if sec < 3600:
+        m, s = divmod(sec, 60)
+        return f"{m}m{s:02}s ago"
+    h, rem = divmod(sec, 3600)
+    return f"{h}h{rem // 60:02}m ago"
+
+
+def clean_log_line(raw: str) -> str:
+    if "\r" in raw:
+        parts = [p for p in raw.split("\r") if p.strip()]
+        raw = parts[-1] if parts else ""
+    return clean(_ANSI_RE.sub("", raw)).strip()
+
+
+def log_style(line: str) -> str:
+    if _LOG_ERR_RE.search(line):
+        return "err"
+    if _LOG_WARN_RE.search(line):
+        return "warn"
+    return "normal"
+
+
+def log_age(path: Path | None) -> int | None:
+    try:
+        return max(0, int(time.time() - path.stat().st_mtime)) if path and path.is_file() else None
+    except OSError:
+        return None
+
+
+def last_log_error(path: Path | None) -> str:
+    if not path or not path.is_file():
+        return ""
+    try:
+        with path.open("rb") as f:
+            st = os.fstat(f.fileno())
+            f.seek(max(0, st.st_size - 65536))
+            data = f.read().decode(errors="replace")
+    except OSError:
+        return ""
+    for raw in reversed(data.split("\n")):
+        ln = clean_log_line(raw)
+        if ln and log_style(ln) == "err":
+            return ln[:120] + ("…" if len(ln) > 120 else "")
     return ""
 
 
-def tail_log(path: Path | None, limit: int) -> list[tuple[str, str]]:
+def tail_log(path: Path | None, limit: int, err_only: bool = False) -> list[tuple[str, str]]:
     if not path or not path.is_file():
         return [("No log file. Specify with: xp add NAME STATUS --log PATH", "dim")]
     with path.open("rb") as f:
-        f.seek(max(0, os.fstat(f.fileno()).st_size - 65536))
+        st = os.fstat(f.fileno())
+        f.seek(max(0, st.st_size - 131072))
         data = f.read().decode(errors="replace")
-    rows = [clean(v) for v in data.splitlines() if v.strip()]
-    out: list[tuple[str, str]] = [(str(path), "dim")]
-    out.extend((r, "normal") for r in (rows[-limit:] or ["Waiting for log output"]))
+    age = max(0, int(time.time() - st.st_mtime))
+    rows = [ln for ln in (clean_log_line(v) for v in data.split("\n")) if ln]
+    out: list[tuple[str, str]] = [(f"{path}   {ago_str(age)}", "dim")]
+    if err_only:
+        filtered = [(r, log_style(r)) for r in rows if log_style(r) in ("err", "warn")]
+        if filtered:
+            out.extend(filtered[-max(1, limit) :])
+        else:
+            out.append(("No errors or warnings in recent logs", "ok"))
+        return out
+    if rows:
+        out.extend((r, log_style(r)) for r in rows[-max(1, limit) :])
+    else:
+        out.append(("Waiting for log output", "dim"))
     return out
 
 
@@ -257,11 +406,8 @@ class Job:
             return "✓", "ok"
         return "●", "ok"
 
-    def result(self, brief: bool = False) -> list[tuple[str, str]]:
-        lines: list[tuple[str, str]] = []
-        m = format_metrics(self.s)
-        if m:
-            lines.append((m, "normal"))
+    def result(self, width: int = 80, brief: bool = False) -> list[tuple[str, str]]:
+        lines: list[tuple[str, str]] = metrics_rows(self.s, width, brief=brief)
         tables = self.s.get("tables")
         if not brief and isinstance(tables, list):
             for tbl in tables:
@@ -314,7 +460,45 @@ class Job:
             lines.append((f"Queue ETA {duration(num(self.s['queue_eta_seconds']))}", "accent"))
         return lines
 
-    def info(self, width: int, detail: bool = False) -> list[tuple[str, str]]:
+    def log_summary(self, width: int) -> list[tuple[str, str]]:
+        lines: list[tuple[str, str]] = []
+        if self.process_only:
+            elapsed_txt = ""
+            if self.start:
+                elapsed_txt = f"   Elapsed {duration(max(0.0, time.time() - self.start))}"
+            lines.append((f"  Process tracked (no status.json)   PID {self.pid}{elapsed_txt}", "accent" if self.alive else "dim"))
+            return lines
+        s = self.s
+        parts: list[str] = []
+        if s.get("stage"):
+            parts.append(str(s["stage"]))
+        if s.get("shot") is not None:
+            parts.append(f"{s['shot']}-shot")
+        parts += [f"{k} {s[k]}" for k in ("fold", "epoch", "step", "iteration") if s.get(k) is not None]
+        if self.raw_state in ACTIVE and self.eta >= 0:
+            parts.append(f"ETA {duration(self.eta)}")
+        bar_style = (
+            "ok"
+            if self.raw_state == "completed"
+            else ("err" if self.health == "err" else ("warn" if self.health == "warn" else "accent"))
+        )
+        prog = progress_bar(self.n, self.t, min(width, 62))
+        tail = ("   " + "  ".join(parts)) if parts else ""
+        lines.append((f"  {prog}{tail}", bar_style))
+        if s.get("error"):
+            lines.append((f"  Error  {s['error']}", "err"))
+        return lines
+
+    def info(self, width: int, detail: bool = False, log_limit: int = 8, height: int | None = None) -> list[tuple[str, str]]:
+        def append_recent_log(out: list[tuple[str, str]]) -> None:
+            if not self.log:
+                return
+            age = log_age(self.log)
+            hdr = f"  Recent Logs  {self.log.name}" + (f"   {ago_str(age)}" if age is not None else "")
+            out.extend([("", "normal"), (hdr, "accent")])
+            limit = max(log_limit, height - len(out) - 2) if height else log_limit
+            out.extend(("  " + txt, st) for txt, st in tail_log(self.log, limit)[1:])
+
         if self.process_only:
             elapsed_txt = ""
             if self.start:
@@ -332,9 +516,7 @@ class Job:
                 if self.session:
                     lines.append((f"  Session  {self.session}", "normal"))
                 lines.append((f"  Dir  {self.root}", "dim"))
-                if self.log:
-                    lines.extend([("", "normal"), ("  Recent Logs", "accent")])
-                    lines.extend(("  " + txt, st) for txt, st in tail_log(self.log, 3)[1:])
+                append_recent_log(lines)
             return lines
 
         s = self.s
@@ -386,11 +568,14 @@ class Job:
             lines.append((f"  Dir  {self.root}", "dim"))
         if s.get("error"):
             lines.append((f"  Error  {s['error']}", "err"))
-        for txt, st in self.result(brief=True):
+        elif not detail and self.health == "err" and self.log:
+            err_ln = last_log_error(self.log)
+            if err_ln:
+                lines.append((f"  Error  {err_ln}", "err"))
+        for txt, st in self.result(width, brief=True):
             lines.append(("  " + txt, st))
         if detail and self.log:
-            lines.extend([("", "normal"), ("  Recent Logs", "accent")])
-            lines.extend(("  " + txt, st) for txt, st in tail_log(self.log, 3)[1:])
+            append_recent_log(lines)
         return lines
 
 
@@ -416,7 +601,7 @@ def load_style(ratio: float, temp: float = 0.0) -> str:
     return "normal"
 
 
-def resources(jobs: list[Any], detail: bool, width: int) -> list[tuple[str, str]]:
+def resources(jobs: list[Any], detail: bool, width: int, nonblock: bool = False) -> list[tuple[str, str]]:
     lines: list[tuple[str, str]] = []
     compact = width < 72
     for row in gpu_query(
@@ -430,14 +615,14 @@ def resources(jobs: list[Any], detail: bool, width: int) -> list[tuple[str, str]
         ratio = u / t if t > 0 else 0.0
         st = load_style(ratio, num(temp))
         bar_txt = "" if compact else f"  {mini_bar(ratio, 10)}"
-        lines.append((f"GPU {idx}  {name}  {gpu}%{bar_txt}  {used}/{total} MiB  {temp}°C", st))
+        lines.append((f"GPU {idx}  {name}  {gpu}%{bar_txt}  {u / 1024:.1f}/{t / 1024:.1f} GiB  {temp}°C", st))
         if detail:
             lines.append((f"  Power  {power} / {cap} W", "dim"))
     if not lines:
         lines.append(("GPU info unavailable", "dim"))
     if psutil:
         mem = psutil.virtual_memory()
-        cpu = psutil.cpu_percent(interval=0.08)
+        cpu = psutil.cpu_percent(interval=None if nonblock else 0.05)
         mratio = mem.used / mem.total if mem.total else 0.0
         mbar = "" if compact else f"  {mini_bar(mratio, 10)}"
         lines.append((f"CPU {cpu:4.1f}%   RAM{mbar}  {mem.used / 2**30:.1f}/{mem.total / 2**30:.1f} GiB", load_style(mratio)))
@@ -461,19 +646,28 @@ def resources(jobs: list[Any], detail: bool, width: int) -> list[tuple[str, str]
                     except psutil.Error:
                         pass
                 if ids & usage.keys():
-                    lines.append((f"  Process tree VRAM  {sum(usage.get(p, 0) for p in ids)} MiB", "normal"))
+                    lines.append((f"  Process tree VRAM  {sum(usage.get(p, 0) for p in ids) / 1024:.2f} GiB", "normal"))
                 else:
                     lines.append(("  Process tree VRAM unreported", "dim"))
             if job.s.get("peak_MiB"):
-                lines.append((f"  Recorded peak  {num(job.s['peak_MiB']):.1f} MiB", "normal"))
+                lines.append((f"  Recorded peak  {num(job.s['peak_MiB']) / 1024:.2f} GiB", "normal"))
     return lines
 
 
-def render(mode: str, focus: str | None, width: int) -> tuple[str, str, list[tuple[str, str]]]:
+def render(
+    mode: str,
+    focus: str | None,
+    width: int,
+    height: int | None = None,
+    show_all: bool = False,
+    err_only: bool = False,
+    paused: bool = False,
+    nonblock: bool = False,
+) -> tuple[str, str, list[tuple[str, str]]]:
     hdr_l = f" XP · {VIEWS[mode]}"
     hdr_r = time.strftime("%H:%M:%S ") if width < 48 else time.strftime("%F %T ")
     if mode == "h":
-        rows = [("Auto-refresh every 2s", "dim"), ("", "normal")] + [(g, "normal") for g in GUIDE]
+        rows = [("Auto-refresh every 2s (Space to pause/resume)", "dim"), ("", "normal")] + [(g, "normal") for g in GUIDE]
         return hdr_l, hdr_r, rows
     jobs: list[Any] = []
     for r in list_records():
@@ -482,6 +676,16 @@ def render(mode: str, focus: str | None, width: int) -> tuple[str, str, list[tup
         except (OSError, ValueError, KeyError, TypeError, OverflowError) as exc:
             jobs.append((r.stem, str(exc)))
     names = [j.name if isinstance(j, Job) else j[0] for j in jobs]
+    filter_focus = None if (show_all and mode in ("s", "l", "t")) else focus
+    if mode in ("d", "s", "l", "t") and names:
+        if filter_focus and filter_focus in names:
+            hdr_l += f" · {filter_focus} ({names.index(filter_focus) + 1}/{len(names)})"
+        elif mode != "d":
+            hdr_l += f" · All ({len(names)})"
+    if mode == "l" and err_only:
+        hdr_l += " [ERR/WARN]"
+    if paused:
+        hdr_l += " [PAUSED]"
     rows: list[tuple[str, str]] = []
     if mode == "o":
         ok_jobs = [j for j in jobs if isinstance(j, Job)]
@@ -493,19 +697,23 @@ def render(mode: str, focus: str | None, width: int) -> tuple[str, str, list[tup
         )
         rows.append((f"Total {len(jobs)}   Active {n_run}   Wait {n_wait}   Done {n_done}   Issue {n_err}", "accent"))
     if mode in ("o", "g"):
-        subset = [j for j in jobs if not focus or mode == "o" or (isinstance(j, Job) and j.name == focus)]
-        rows.extend(resources(subset, mode == "g", width))
+        subset = [j for j in jobs if not filter_focus or mode == "o" or (isinstance(j, Job) and j.name == filter_focus)]
+        rows.extend(resources(subset, mode == "g", width, nonblock=nonblock))
     if mode == "g":
         return hdr_l, hdr_r, rows
     if mode == "o":
         rows.append(("─" * max(10, width - 1), "rule"))
     if not jobs:
         rows.extend([("", "normal"), ("No experiments tracked. Press [A] to scan running tasks or run: xp add NAME STATUS.json", "dim")])
-    if focus and focus not in names:
-        rows.append((f"Not registered  {focus}", "warn"))
+    if filter_focus and filter_focus not in names:
+        rows.append((f"Not registered  {filter_focus}", "warn"))
+    visible_jobs = [
+        names[i - 1] for i in range(1, len(jobs) + 1) if not (filter_focus and mode != "o" and names[i - 1] != filter_focus)
+    ]
+    single_view = len(visible_jobs) == 1
     for i, job in enumerate(jobs, 1):
         name = names[i - 1]
-        if focus and mode != "o" and name != focus:
+        if filter_focus and mode != "o" and name != filter_focus:
             continue
         if rows and rows[-1][1] != "rule":
             rows.append(("", "normal"))
@@ -520,13 +728,18 @@ def render(mode: str, focus: str | None, width: int) -> tuple[str, str, list[tup
         rows.append((head, "sel" if selected else sym_st))
         try:
             if mode == "l":
-                rows.extend(tail_log(job.log, 12))
+                rows.extend(job.log_summary(width))
+                if single_view:
+                    log_limit = max(12, height - len(rows) - 2) if height else 20
+                else:
+                    log_limit = 12
+                rows.extend(tail_log(job.log, log_limit, err_only=err_only))
             elif mode == "s":
-                rows.extend(job.result())
+                rows.extend(job.result(width))
             elif mode == "t":
                 rows.extend(job.queue())
             else:
-                rows.extend(job.info(width, mode == "d"))
+                rows.extend(job.info(width, mode == "d", height=height if mode == "d" else None))
         except (OSError, ValueError, TypeError, KeyError, IndexError, OverflowError) as err:
             rows.append((f"  Data unavailable  {err}", "err"))
     return hdr_l, hdr_r, rows
@@ -559,10 +772,16 @@ def live(win: Any, mode: str, focus: str | None) -> None:
         c = {"accent": 1, "ok": 2, "err": 3, "warn": 4}.get(st, 0)
         return curses.color_pair(c) | (curses.A_BOLD if c else 0)
 
+    if psutil:
+        psutil.cpu_percent(interval=None)
+
     offset = 0
     prior = "o"
     prompt_kind: str | None = None  # None | 'del_one' | 'clear_menu'
     notice: tuple[str, str, float] | None = None  # (msg, style, expire_ts)
+    show_all = focus is None
+    err_only = False
+    paused = False
 
     def set_notice(msg: str, style: str = "ok", ttl: float = 4.0) -> None:
         nonlocal notice
@@ -586,18 +805,20 @@ def live(win: Any, mode: str, focus: str | None) -> None:
             foot_style = "warn"
         else:
             prompt_kind = None
-            foot = list(FOOT_FULL if w >= 86 else (FOOT_MID if w >= 42 else FOOT_MIN))
+            foot = list(FOOT_FULL if w >= 104 else (FOOT_MID if w >= 56 else FOOT_MIN))
             foot_style = "accent"
 
         active_notice = notice if (notice and time.monotonic() < notice[2]) else None
         if not active_notice:
             notice = None
 
-        hdr_l, hdr_r, raw_rows = render(mode, focus, w)
-        maxw = max(2, w - 1)
-        body = [(s, st) for line, st in raw_rows for s in wrap(clean(line), maxw)]
         extra_notice = 1 if active_notice else 0
         size = max(1, h - 1 - len(foot) - 1 - extra_notice)
+        hdr_l, hdr_r, raw_rows = render(
+            mode, focus, w, size, show_all=show_all, err_only=err_only, paused=paused, nonblock=True
+        )
+        maxw = max(2, w - 1)
+        body = [(s, st) for line, st in raw_rows for s in wrap(clean(line), maxw)]
         if len(body) > size:
             foot[-1] += f"  {min(offset + size, len(body))}/{len(body)}"
         offset = max(0, min(offset, max(0, len(body) - size)))
@@ -633,7 +854,7 @@ def live(win: Any, mode: str, focus: str | None) -> None:
                 except curses.error:
                     pass
         win.refresh()
-        win.timeout(2000)
+        win.timeout(-1 if paused else 2000)
         try:
             k = win.get_wch()
         except curses.error:
@@ -673,6 +894,22 @@ def live(win: Any, mode: str, focus: str | None) -> None:
         names = [r.stem for r in list_records()]
         if k in ("q", "\x03"):
             break
+        if k == " ":
+            paused = not paused
+            continue
+        if k == "v":
+            if mode in ("s", "l", "t"):
+                show_all = not show_all
+                offset = 0
+            continue
+        if k == "e":
+            if mode == "l":
+                err_only = not err_only
+            else:
+                mode = "l"
+                err_only = True
+            offset = 0
+            continue
         if k == "a":
             try:
                 added = discover_running_tasks()
@@ -702,6 +939,18 @@ def live(win: Any, mode: str, focus: str | None) -> None:
         if k == curses.KEY_PPAGE:
             offset -= size
             continue
+        if k == "j":
+            offset += 3
+            continue
+        if k == "k":
+            offset -= 3
+            continue
+        if k == curses.KEY_HOME:
+            offset = 0
+            continue
+        if k == curses.KEY_END:
+            offset = max(0, len(body) - size)
+            continue
         if k in ("r", curses.KEY_RESIZE):
             continue
         offset = 0
@@ -718,16 +967,20 @@ def live(win: Any, mode: str, focus: str | None) -> None:
             mode = k
         elif isinstance(k, str) and k in "123456789" and int(k) <= len(names):
             focus = names[int(k) - 1]
+            show_all = False
             mode = "d"
         elif names and k in (curses.KEY_DOWN, curses.KEY_UP):
             pos = names.index(focus) if focus in names else 0
             pos = (pos + (1 if k == curses.KEY_DOWN else -1)) % len(names)
             focus = names[pos]
+            if mode in ("s", "l", "t"):
+                show_all = False
             if mode == "h":
                 mode = "o"
         elif names and k in ("\n", "\r", curses.KEY_ENTER):
             if focus not in names:
                 focus = names[0]
+            show_all = False
             mode = "d"
 
 

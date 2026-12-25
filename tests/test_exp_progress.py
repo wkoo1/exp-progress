@@ -218,6 +218,97 @@ class TestCoreAndWriter(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(list_records(), [])
 
+    def test_log_features_error_surface_and_metrics_layout(self) -> None:
+        e1 = Path(self._tmp.name) / "fail_job"
+        e1.mkdir()
+        log1 = e1 / "run.log"
+        lines = [f"step {i}: loss={1.0 / (i + 1):.4f}" for i in range(1, 25)]
+        lines.extend(
+            [
+                "\x1b[33mWARNING: grad norm spike\x1b[0m",
+                "bar 10%\rbar 60%\rbar 100%",
+                "RuntimeError: CUDA out of memory",
+                "exiting...",
+            ]
+        )
+        log1.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        s1 = e1 / "status.json"
+        s1.write_text(
+            json.dumps(
+                {
+                    "status": "failed",
+                    "completed": 30,
+                    "total": 100,
+                    "stage": "train",
+                    "epoch": 2,
+                    "log_file": str(log1),
+                    "metrics": {"loss": 0.41234, "acc": 81.2, "mIoU": 68.55, "f1": 0.77, "lr": 0.0001},
+                }
+            ),
+            encoding="utf-8",
+        )
+        register("fail_job", s1)
+
+        e2 = Path(self._tmp.name) / "ok_job"
+        e2.mkdir()
+        log2 = e2 / "run.log"
+        log2.write_text("epoch 1 ok\nepoch 2 ok\n", encoding="utf-8")
+        s2 = e2 / "status.json"
+        s2.write_text(
+            json.dumps(
+                {
+                    "status": "completed",
+                    "completed": 100,
+                    "total": 100,
+                    "log_file": str(log2),
+                    "results": {
+                        "Baseline": {"mIoU": 65.123, "FB_IoU": 78.4},
+                        "Ours": {"mIoU": 68.912, "FB_IoU": 81.25},
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        register("ok_job", s2)
+
+        # Overview surfaces last error from log and uses GiB (no MiB)
+        _, _, rows_o = render("o", "fail_job", 100, nonblock=True)
+        self.assertTrue(any("CUDA out of memory" in t and st == "err" for t, st in rows_o))
+        self.assertFalse(any("MiB" in t for t, _ in rows_o))
+
+        # Detail view shows 8 log lines statically and adapts to tall height
+        _, _, rows_d = render("d", "fail_job", 100)
+        _, _, rows_d_tall = render("d", "fail_job", 100, height=40)
+        log_hdr_idx = next(i for i, (t, _) in enumerate(rows_d) if "run.log" in t)
+        self.assertEqual(len(rows_d[log_hdr_idx + 1 :]), 8)
+        self.assertGreater(len(rows_d_tall), len(rows_d))
+
+        # Log view: summary bar, ANSI strip, CR collapse, error/warn highlight, err_only, show_all
+        hdr_l, _, rows_l = render("l", "fail_job", 100)
+        self.assertIn("fail_job (1/2)", hdr_l)
+        self.assertTrue(any("30/100" in t for t, _ in rows_l))
+        self.assertTrue(any(t == "WARNING: grad norm spike" and st == "warn" for t, st in rows_l))
+        self.assertTrue(any(t == "bar 100%" for t, _ in rows_l))
+        self.assertFalse(any("bar 10%" in t for t, _ in rows_l))
+        self.assertTrue(any("CUDA out of memory" in t and st == "err" for t, st in rows_l))
+
+        hdr_err, _, rows_err = render("l", "fail_job", 100, err_only=True, paused=True)
+        self.assertIn("[ERR/WARN]", hdr_err)
+        self.assertIn("[PAUSED]", hdr_err)
+        self.assertFalse(any("exiting..." in t for t, _ in rows_err))
+
+        _, _, rows_clean = render("l", "ok_job", 100, err_only=True)
+        self.assertTrue(any("No errors or warnings" in t and st == "ok" for t, st in rows_clean))
+
+        hdr_all, _, rows_all = render("l", "fail_job", 100, show_all=True)
+        self.assertIn("All (2)", hdr_all)
+        self.assertTrue(any("fail_job" in t for t, _ in rows_all) and any("ok_job" in t for t, _ in rows_all))
+
+        # Results view: aligned scalar table + nested comparison table
+        _, _, rows_s2 = render("s", "ok_job", 100)
+        self.assertTrue(any("Baseline" in t and "65.123" in t for t, _ in rows_s2))
+        self.assertTrue(any("Ours" in t and "81.25" in t for t, _ in rows_s2))
+
 
 if __name__ == "__main__":
     unittest.main()
