@@ -1,0 +1,45 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "exp-progress"
+version = "0.1.0"
+description = "Lightweight, read-only terminal monitor and atomic progress reporter for background experiments."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.9"
+keywords = ["terminal", "monitor", "experiment", "progress", "tui", "ml", "gpu", "curses"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console :: Curses",
+    "Intended Audience :: Science/Research",
+    "Intended Audience :: Developers",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: System :: Monitoring",
+]
+dependencies = []
+
+[project.optional-dependencies]
+system = ["psutil>=5.9"]
+
+[project.scripts]
+xp = "exp_progress.cli:main"
+exp-progress = "exp_progress.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/wkoo1/exp-progress"
+Repository = "https://github.com/wkoo1/exp-progress"
+Issues = "https://github.com/wkoo1/exp-progress/issues"
+
+[tool.setuptools.packages.find]
+where = ["src"]
