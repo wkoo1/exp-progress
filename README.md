@@ -55,7 +55,7 @@ with ProgressWriter("resnet50", total=100) as pw:
         pw.update(completed=step, stage="train", metrics={"loss": round(1.0 / step, 4)})
 ```
 
-- **Any language / script**: periodically write `status.json` yourself (see schema below) and register it once:
+- **Any language / script**: periodically write `status.json` yourself (see schema below). If it lives in the job's working directory, `A` / `xp scan` attaches it automatically; only run `xp add` when it's in another path or you want a custom name / log / session:
 
 ```bash
 xp add resnet50 /abs/path/to/status.json --log /abs/path/to/train.log --session exp1
