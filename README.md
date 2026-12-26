@@ -90,6 +90,7 @@ xp clear            # Remove all entries (processes, files & logs stay intact)
 | `D` / `X` | Delete selected entry / clear completed or all entries |
 | `Space` | Pause / resume auto-refresh |
 | `j` / `k`, `PgUp` / `PgDn`, `Home` / `End` | Scroll lines, pages, or jump to top / bottom |
+| `Tab` | Switch UI language (`EN` / `ZH` / `JA`, saved automatically) |
 | `R` / `H` / `Q` | Refresh now / toggle help / quit (experiments keep running) |
 
 ## `status.json` Schema
@@ -128,6 +129,7 @@ All fields except `status`, `completed`, and `total` are optional:
 ## Configuration
 
 - Registry directory defaults to `~/.local/state/exp-progress`. Override it with the `EXP_PROGRESS_DIR` environment variable.
+- UI language defaults to English (`en`); switch anytime with `Tab`, `--lang en|zh|ja`, or `XP_LANG`.
 - `xp` never creates or modifies the registry directory during read-only views (`xp`, `xp -1`, `xp -g`, etc.).
 
 ## License

@@ -334,6 +334,25 @@ class TestCoreAndWriter(unittest.TestCase):
         _, _, rows_d = render("d", "z_running", 100)
         self.assertTrue(any("[2] z_running" in t and "└─" not in t for t, _ in rows_d))
 
+    def test_i18n_languages_and_lang_pref(self) -> None:
+        from exp_progress.cli import load_lang, save_lang
+
+        self.assertEqual(load_lang(), "en")
+        hdr_en, hdr_r_en, _ = render("o", None, 100)
+        self.assertIn("Overview", hdr_en)
+        self.assertIn("EN", hdr_r_en)
+        self.assertFalse(self.root.exists())
+
+        for code, expected in (("zh", "实验总览"), ("ja", "実験一覧"), ("en", "Overview")):
+            hdr_l, hdr_r, _ = render("o", None, 100, lang=code)
+            self.assertIn(expected, hdr_l)
+            self.assertIn(code.upper(), hdr_r)
+
+        save_lang("zh")
+        self.assertEqual(load_lang(), "zh")
+        hdr_saved, _, _ = render("o", None, 100)
+        self.assertIn("实验总览", hdr_saved)
+
 
 if __name__ == "__main__":
     unittest.main()
