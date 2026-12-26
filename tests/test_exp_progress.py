@@ -353,6 +353,22 @@ class TestCoreAndWriter(unittest.TestCase):
         hdr_saved, _, _ = render("o", None, 100)
         self.assertIn("实验总览", hdr_saved)
 
+    def test_windows_runner_matching_and_no_curses_fallback(self) -> None:
+        from exp_progress import cli as cli_mod
+        from exp_progress.core import _is_experiment_proc
+
+        self.assertTrue(_is_experiment_proc({"pid": 100, "cmdline": ["C:\\Python311\\python.exe", "train.py"]}, set()))
+        self.assertTrue(_is_experiment_proc({"pid": 101, "cmdline": ["torchrun.exe", "-m", "pkg.train"]}, set()))
+        self.assertFalse(_is_experiment_proc({"pid": 102, "cmdline": ["python.exe", "-c", "print(1)"]}, set()))
+
+        old_curses = cli_mod.curses
+        cli_mod.curses = None
+        try:
+            # Should fall back cleanly to static snapshot without raising when curses is unavailable
+            cli_mod.main(["-1"])
+        finally:
+            cli_mod.curses = old_curses
+
 
 if __name__ == "__main__":
     unittest.main()

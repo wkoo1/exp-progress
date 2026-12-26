@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import curses
 import math
 import os
 import re
@@ -15,6 +14,11 @@ import unicodedata
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+
+try:
+    import curses
+except ImportError:
+    curses = None  # type: ignore[assignment]
 
 from . import __version__
 from .core import (
@@ -40,6 +44,7 @@ except ImportError:
     psutil = None
 
 ISOLATED = is_isolated()
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 LANGS = ("en", "zh", "ja")
 LANG_TAG = {"en": "EN", "zh": "ZH", "ja": "JA"}
 ACTIVE = {"running", "training", "preflight", "starting", "evaluating", "validating", "in_progress"}
@@ -932,6 +937,7 @@ def gpu_query(kind: str, fields: str) -> list[list[str]]:
             text=True,
             timeout=2,
             check=True,
+            creationflags=_NO_WINDOW,
         )
         return [[v.strip() for v in line.split(",")] for line in out.stdout.splitlines() if line.strip()]
     except (OSError, subprocess.SubprocessError):
@@ -1440,7 +1446,14 @@ def main(argv: list[str] | None = None) -> None:
         if not registry_entry(focus).exists():
             ap.error(tr["err_not_found"].format(name=focus))
     mode = o.view or ("d" if focus else "o")
-    if not o.once and sys.stdout.isatty() and sys.stdin.isatty() and os.environ.get("TERM", "dumb") != "dumb":
+    can_tui = (
+        curses is not None
+        and not o.once
+        and sys.stdout.isatty()
+        and sys.stdin.isatty()
+        and (sys.platform == "win32" or os.environ.get("TERM", "dumb") != "dumb")
+    )
+    if can_tui:
         try:
             curses.wrapper(live, mode, focus, cur_lang)
         except KeyboardInterrupt:

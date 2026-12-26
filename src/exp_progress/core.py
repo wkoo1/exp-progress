@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import getpass
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -38,7 +40,20 @@ _IGNORE_TOKENS = (
     "language_server",
     "codex",
 )
-_ML_RUNNERS = {"python", "python3", "torchrun", "deepspeed", "accelerate"}
+_ML_RUNNERS = {
+    "python",
+    "python3",
+    "python.exe",
+    "python3.exe",
+    "pythonw.exe",
+    "torchrun",
+    "torchrun.exe",
+    "deepspeed",
+    "deepspeed.exe",
+    "accelerate",
+    "accelerate.exe",
+}
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def state_dir() -> Path:
@@ -309,10 +324,40 @@ def prune_completed(*, root: Path | None = None) -> int:
     return removed
 
 
+def _win_pid_alive(pid: int) -> bool:
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    STILL_ACTIVE = 259
+    handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not handle:
+        # Access denied (5) means the process exists under another privilege level.
+        return ctypes.get_last_error() == 5
+    try:
+        code = wintypes.DWORD()
+        if kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+            return code.value == STILL_ACTIVE
+        return True
+    finally:
+        kernel32.CloseHandle(handle)
+
+
 def pid_alive(pid: int) -> bool:
-    """Cross-platform check (Linux & macOS) for whether a PID is running."""
+    """Cross-platform check (Linux, macOS, and Windows) for whether a PID is running."""
     if pid <= 0:
         return False
+    if sys.platform == "win32":
+        if psutil is not None:
+            try:
+                return bool(psutil.pid_exists(pid))
+            except psutil.Error:
+                pass
+        try:
+            return _win_pid_alive(pid)
+        except OSError:
+            return False
     try:
         os.kill(pid, 0)
         return True
@@ -342,6 +387,7 @@ def _gpu_compute_pids() -> set[int]:
             text=True,
             timeout=2,
             check=True,
+            creationflags=_NO_WINDOW,
         )
         return {int(line.strip()) for line in out.stdout.splitlines() if line.strip().isdigit()}
     except (OSError, subprocess.SubprocessError):
@@ -364,16 +410,26 @@ def _detect_fd_log(pid: int) -> Path | None:
 
 
 def _enum_user_processes() -> list[dict[str, Any]]:
-    my_uid = os.getuid()
+    is_win = sys.platform == "win32"
     my_pid = os.getpid()
+    my_uid = None if is_win else os.getuid()
+    my_user = getpass.getuser().lower() if is_win else ""
     procs: list[dict[str, Any]] = []
     if psutil is not None:
-        for p in psutil.process_iter(["pid", "ppid", "uids", "cmdline", "cwd", "create_time"]):
+        attrs = ["pid", "ppid", "username", "cmdline", "cwd", "create_time"] if is_win else [
+            "pid", "ppid", "uids", "cmdline", "cwd", "create_time"
+        ]
+        for p in psutil.process_iter(attrs):
             try:
                 info = p.info
-                uids = info.get("uids")
-                if uids is not None and uids.real != my_uid:
-                    continue
+                if is_win:
+                    uname = (info.get("username") or "").split("\\")[-1].lower()
+                    if uname and my_user and uname != my_user:
+                        continue
+                else:
+                    uids = info.get("uids")
+                    if uids is not None and uids.real != my_uid:
+                        continue
                 pid = int(info["pid"])
                 if pid == my_pid:
                     continue
@@ -391,6 +447,39 @@ def _enum_user_processes() -> list[dict[str, Any]]:
                 )
             except (psutil.Error, OSError, ValueError):
                 continue
+        return procs
+
+    if is_win:
+        # Fallback without psutil on Windows via PowerShell CIM query.
+        ps_cmd = (
+            "Get-CimInstance Win32_Process | "
+            "Where-Object { $_.CommandLine } | "
+            "ForEach-Object { \"$($_.ProcessId)`t$($_.ParentProcessId)`t$($_.CommandLine)\" }"
+        )
+        try:
+            out = subprocess.run(
+                ["powershell", "-NoProfile", "-Command", ps_cmd],
+                capture_output=True,
+                text=True,
+                timeout=4,
+                check=True,
+                creationflags=_NO_WINDOW,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return []
+        for line in out.stdout.splitlines():
+            parts = line.split("\t", 2)
+            if len(parts) < 3 or not parts[0].strip().isdigit() or not parts[1].strip().isdigit():
+                continue
+            pid, ppid, cmd_str = int(parts[0].strip()), int(parts[1].strip()), parts[2].strip()
+            if pid == my_pid or not cmd_str:
+                continue
+            try:
+                cmdline = [tok.strip('"') for tok in shlex.split(cmd_str, posix=False) if tok.strip('"')]
+            except ValueError:
+                cmdline = cmd_str.split()
+            if cmdline:
+                procs.append({"pid": pid, "ppid": ppid, "cmdline": cmdline, "cwd": "", "create_time": time.time()})
         return procs
 
     # Fallback without psutil using POSIX `ps`
@@ -437,7 +526,7 @@ def _is_experiment_proc(proc: dict[str, Any], gpu_pids: set[int]) -> bool:
         return False
     if proc["pid"] in gpu_pids:
         return True
-    exe = Path(cmdline[0]).name.lower()
+    exe = re.split(r"[/\\]", cmdline[0])[-1].lower()
     if exe in _ML_RUNNERS or exe.startswith("python3."):
         # Must run a script file or module (skip bare interactive REPLs or one-liners `-c`).
         for tok in cmdline[1:]:

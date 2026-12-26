@@ -6,8 +6,8 @@ A lightweight, read-only terminal monitor for background experiments (ML trainin
 
 - **Zero-code tracking**: start your experiment as usual, open `xp`, and press **`A`** (or run `xp scan`) to auto-discover running GPU/Python jobs, track PIDs, elapsed time, VRAM (GiB), and redirected logs—no code changes required.
 - **Exact progress bars & smart logs**: optionally write a tiny atomic `status.json` (or use `ProgressWriter`) for live bars, ETA, aligned metric tables, and queues. Multi-task queues (nested `status.json` directories or `parent` field) automatically pin parent jobs at the top with indented subtasks; logs auto-strip ANSI codes, collapse `\r` progress bars, highlight errors/warnings, and surface failure causes in the overview.
-- **Zero required dependencies**: runs on the Python standard library (`curses`, `json`, `os`). Optionally install `psutil` for CPU/RAM and process-tree VRAM metrics.
-- **Non-intrusive & cross-platform**: no daemon, zero GPU memory usage, never signals your jobs. Works on Linux/macOS, SSH, `tmux`/`screen`, and read-only sandboxes.
+- **Zero required dependencies (Linux/macOS)**: runs on the Python standard library (`curses`, `json`, `os`); Windows automatically installs `windows-curses`. Optionally install `psutil` (`[system]`) for CPU/RAM and process-tree VRAM metrics.
+- **Non-intrusive & cross-platform**: no daemon, zero GPU memory usage, never signals your jobs. Works on Linux, macOS, and Windows (Windows Terminal / WSL2), SSH, `tmux`/`screen`, and read-only sandboxes.
 
 ## Installation
 
@@ -36,6 +36,8 @@ pip install --user .
 1. Start your training or evaluation script as usual (e.g., inside `tmux` or `nohup python train.py > train.log 2>&1 &`).
 2. Run `xp` in any terminal and press **`A`** (or run `xp scan` from the shell).
 3. `xp` automatically discovers your running GPU / Python experiment processes (collapsing DataLoader/DDP child workers), attaches any redirected log file or `status.json` in their working directory, and tracks them live.
+
+> **Note (Windows & macOS):** `xp scan` cannot auto-detect arbitrary shell redirections (e.g. `python train.py > custom.log 2>&1`). Name the log `run.log` / `train.log` / `experiment.log` in the working directory, set `log_file` in `status.json`, or pass `xp add --log PATH`.
 
 ### Option 2: Exact progress bars & metrics via `status.json` or `ProgressWriter`
 
