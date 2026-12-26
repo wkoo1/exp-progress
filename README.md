@@ -31,29 +31,26 @@ pip install --user .
 
 ## Quick Start
 
-### Option 1: Zero-code auto-discovery (no changes to your experiment)
+Run your experiment as usual, then open `xp` in any terminal and press **`A`** (or run `xp scan`):
 
-1. Start your training or evaluation script as usual (e.g., inside `tmux` or `nohup python train.py > train.log 2>&1 &`).
-2. Run `xp` in any terminal and press **`A`** (or run `xp scan` from the shell).
-3. `xp` automatically discovers your running GPU / Python experiment processes (collapsing DataLoader/DDP child workers), attaches any redirected log file or `status.json` in their working directory, and tracks them live.
+```bash
+xp
+```
 
-> **Note (Windows & macOS):** `xp scan` cannot auto-detect arbitrary shell redirections (e.g. `python train.py > custom.log 2>&1`). Name the log `run.log` / `train.log` / `experiment.log` in the working directory, set `log_file` in `status.json`, or pass `xp add --log PATH`.
+That's it—no code changes needed. `xp` finds your running GPU / Python jobs (collapsing DataLoader/DDP child workers) and tracks their status, VRAM, elapsed time, and logs live.
 
-### Option 2: Exact progress bars & metrics via `status.json` or `ProgressWriter`
+> **Windows & macOS note:** `xp scan` cannot auto-detect arbitrary shell redirections (e.g. `> custom.log 2>&1`). Name the log `run.log` / `train.log` / `experiment.log`, or attach it via `xp add --log PATH`.
+
+## Optional: Exact Progress Bars & Metrics
+
+For live percentage bars, ETA, and metric tables, report progress from Python with `ProgressWriter`:
 
 ```python
-import time
 from exp_progress import ProgressWriter
 
-with ProgressWriter("resnet50", total=100, min_interval=2.0) as pw:
+with ProgressWriter("resnet50", total=100) as pw:
     for step in range(1, 101):
-        time.sleep(0.2)
-        pw.update(
-            completed=step,
-            stage="train",
-            epoch=(step - 1) // 10 + 1,
-            metrics={"loss": round(1.0 / step, 4)},
-        )
+        pw.update(completed=step, stage="train", metrics={"loss": round(1.0 / step, 4)})
 ```
 
 Or register any existing `status.json` manually:
@@ -95,9 +92,9 @@ xp clear            # Remove all entries (processes, files & logs stay intact)
 | `Tab` | Switch UI language (`EN` / `ZH` / `JA`, saved automatically) |
 | `R` / `H` / `Q` | Refresh now / toggle help / quit (experiments keep running) |
 
-## `status.json` Schema
+## `status.json` Schema (Example)
 
-All fields except `status`, `completed`, and `total` are optional:
+Only `status`, `completed`, and `total` are required; include other fields only if needed:
 
 ```json
 {
