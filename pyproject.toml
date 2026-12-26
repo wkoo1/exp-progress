@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "exp-progress"
-version = "0.2.0"
+version = "0.2.1"
 description = "Lightweight, read-only terminal monitor and atomic progress reporter for background experiments."
 readme = "README.md"
 license = "MIT"

@@ -22,6 +22,7 @@ from .core import (
     discover_running_tasks,
     is_isolated,
     list_records,
+    ordered_records,
     pid_alive,
     prune_completed,
     read_json_obj,
@@ -669,8 +670,11 @@ def render(
     if mode == "h":
         rows = [("Auto-refresh every 2s (Space to pause/resume)", "dim"), ("", "normal")] + [(g, "normal") for g in GUIDE]
         return hdr_l, hdr_r, rows
+    ordered = ordered_records(active_states=ACTIVE, wait_states=WAIT_STATES)
     jobs: list[Any] = []
-    for r in list_records():
+    parents: list[str | None] = []
+    for r, par in ordered:
+        parents.append(par)
         try:
             jobs.append(Job(r))
         except (OSError, ValueError, KeyError, TypeError, OverflowError) as exc:
@@ -713,12 +717,21 @@ def render(
     single_view = len(visible_jobs) == 1
     for i, job in enumerate(jobs, 1):
         name = names[i - 1]
+        par = parents[i - 1]
         if filter_focus and mode != "o" and name != filter_focus:
             continue
         if rows and rows[-1][1] != "rule":
             rows.append(("", "normal"))
+        is_child = bool(par) and not single_view
         selected = mode == "o" and focus == name
-        prefix = "▸ " if selected else "  "
+        if is_child:
+            prefix = "▸ └─ " if selected else "  └─ "
+            indent = "  "
+            eff_w = max(20, width - 2)
+        else:
+            prefix = "▸ " if selected else "  "
+            indent = ""
+            eff_w = width
         if not isinstance(job, Job):
             rows.append((f"{prefix}✖ [{i}] {name}  Unreadable  {job[1]}", "sel" if selected else "err"))
             continue
@@ -727,21 +740,26 @@ def render(
         head = f"{prefix}{sym} [{i}] {name}  {job.state}{age}   {job.title}"
         rows.append((head, "sel" if selected else sym_st))
         try:
+            sub_rows: list[tuple[str, str]] = []
             if mode == "l":
-                rows.extend(job.log_summary(width))
+                sub_rows.extend(job.log_summary(eff_w))
                 if single_view:
-                    log_limit = max(12, height - len(rows) - 2) if height else 20
+                    log_limit = max(12, height - len(rows) - len(sub_rows) - 2) if height else 20
                 else:
                     log_limit = 12
-                rows.extend(tail_log(job.log, log_limit, err_only=err_only))
+                sub_rows.extend(tail_log(job.log, log_limit, err_only=err_only))
             elif mode == "s":
-                rows.extend(job.result(width))
+                sub_rows.extend(job.result(eff_w))
             elif mode == "t":
-                rows.extend(job.queue())
+                sub_rows.extend(job.queue())
             else:
-                rows.extend(job.info(width, mode == "d", height=height if mode == "d" else None))
+                sub_rows.extend(job.info(eff_w, mode == "d", height=height if mode == "d" else None))
+            if indent:
+                rows.extend(((indent + txt if txt else ""), st) for txt, st in sub_rows)
+            else:
+                rows.extend(sub_rows)
         except (OSError, ValueError, TypeError, KeyError, IndexError, OverflowError) as err:
-            rows.append((f"  Data unavailable  {err}", "err"))
+            rows.append((f"{indent}  Data unavailable  {err}", "err"))
     return hdr_l, hdr_r, rows
 
 
@@ -789,7 +807,7 @@ def live(win: Any, mode: str, focus: str | None) -> None:
 
     while True:
         h, w = win.getmaxyx()
-        names = [r.stem for r in list_records()]
+        names = [r.stem for r, _ in ordered_records(active_states=ACTIVE, wait_states=WAIT_STATES)]
         if mode == "o" and names and focus not in names:
             focus = names[0]
         elif not names:
@@ -891,7 +909,7 @@ def live(win: Any, mode: str, focus: str | None) -> None:
                 set_notice("Cancelled", "dim", 2.0)
             continue
 
-        names = [r.stem for r in list_records()]
+        names = [r.stem for r, _ in ordered_records(active_states=ACTIVE, wait_states=WAIT_STATES)]
         if k in ("q", "\x03"):
             break
         if k == " ":

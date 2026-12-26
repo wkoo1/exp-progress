@@ -80,6 +80,117 @@ def list_records(root: Path | None = None) -> list[Path]:
     return sorted(p for p in base.glob("*.json") if not p.name.startswith("."))
 
 
+def ordered_records(
+    *,
+    root: Path | None = None,
+    active_states: set[str] | None = None,
+    wait_states: set[str] | None = None,
+) -> list[tuple[Path, str | None]]:
+    """Return records ordered with parent/queue tasks pinned on top, followed by their subtasks.
+
+    Parent/child relationships are inferred from status.json directory nesting
+    (or an explicit ``parent`` field in status.json). Each item is ``(record_path, parent_name)``.
+    """
+    recs = list_records(root)
+    if not recs:
+        return []
+    active = active_states or {"running", "training", "preflight", "starting", "evaluating", "validating", "in_progress"}
+    waits = wait_states or {"waiting", "queued", "pending"}
+    isolated = is_isolated()
+
+    info: dict[str, dict[str, Any]] = {}
+    root_to_name: dict[Path, str] = {}
+    for rec in recs:
+        name = rec.stem
+        job_root: Path | None = None
+        state_rank = 1
+        has_queue = False
+        explicit_parent: str | None = None
+        try:
+            meta = read_json_obj(rec)
+            sf = meta.get("status_file")
+            if sf:
+                sp = Path(sf)
+                job_root = sp.parent.resolve()
+                sd = read_json_obj(sp)
+                st = str(sd.get("status", "waiting" if not sp.exists() else "unknown"))
+                if st in active:
+                    raw_pid = sd.get("pid") or meta.get("tracked_pid") or 0
+                    pid = int(float(raw_pid)) if raw_pid else 0
+                    state_rank = 1 if (pid and not pid_alive(pid) and not isolated) else 0
+                elif st in waits:
+                    state_rank = 2
+                elif st == "completed":
+                    state_rank = 3
+                else:
+                    state_rank = 1
+                has_queue = bool(sd.get("queue") or sd.get("is_queue"))
+                if isinstance(sd.get("parent"), str) and sd["parent"]:
+                    explicit_parent = sd["parent"]
+            else:
+                if meta.get("cwd"):
+                    job_root = Path(meta["cwd"]).resolve()
+                raw_pid = meta.get("tracked_pid") or 0
+                pid = int(float(raw_pid)) if raw_pid else 0
+                state_rank = 0 if (pid_alive(pid) or isolated) else 3
+        except (OSError, ValueError, TypeError):
+            state_rank = 1
+        info[name] = {
+            "rec": rec,
+            "root": job_root,
+            "rank": state_rank,
+            "has_queue": has_queue,
+            "explicit_parent": explicit_parent,
+        }
+        if job_root is not None and job_root not in root_to_name:
+            root_to_name[job_root] = name
+
+    parent_of: dict[str, str] = {}
+    children_of: dict[str, list[str]] = {}
+    for name, d in info.items():
+        par: str | None = None
+        ep = d["explicit_parent"]
+        if ep and ep in info and ep != name:
+            par = ep
+        elif d["root"] is not None:
+            for anc in d["root"].parents:
+                cand = root_to_name.get(anc)
+                if cand and cand != name:
+                    par = cand
+                    break
+        if par:
+            parent_of[name] = par
+            children_of.setdefault(par, []).append(name)
+
+    def sort_key(n: str) -> tuple[int, str]:
+        return (info[n]["rank"], n)
+
+    top_groups = [n for n in info if n not in parent_of and (n in children_of or info[n]["has_queue"])]
+    standalone = [n for n in info if n not in parent_of and n not in top_groups]
+    top_groups.sort(key=sort_key)
+    standalone.sort(key=sort_key)
+
+    result: list[tuple[Path, str | None]] = []
+    seen: set[str] = set()
+
+    def emit(n: str, par: str | None) -> None:
+        if n in seen:
+            return
+        seen.add(n)
+        result.append((info[n]["rec"], par))
+        for ch in sorted(children_of.get(n, []), key=sort_key):
+            emit(ch, n)
+
+    for n in top_groups:
+        emit(n, None)
+    for n in standalone:
+        emit(n, None)
+    for n in info:
+        if n not in seen:
+            emit(n, None)
+    return result
+
+
 def read_json_obj(path: Path, max_bytes: int = MAX_JSON_BYTES) -> dict[str, Any]:
     """Read a JSON object from disk with UTF-8 encoding and size guard."""
     if not path.is_file() or path.stat().st_size > max_bytes:

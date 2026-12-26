@@ -309,6 +309,31 @@ class TestCoreAndWriter(unittest.TestCase):
         self.assertTrue(any("Baseline" in t and "65.123" in t for t, _ in rows_s2))
         self.assertTrue(any("Ours" in t and "81.25" in t for t, _ in rows_s2))
 
+    def test_parent_queue_pinned_top_and_indented_subtasks(self) -> None:
+        base = Path(self._tmp.name) / "batch_run"
+        for sub, st in (("a_done", "completed"), ("z_running", "running"), ("m_done", "completed")):
+            p = base / sub / "status.json"
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(json.dumps({"status": st, "completed": 50, "total": 100}), encoding="utf-8")
+            register(sub, p)
+        parent_p = base / "status.json"
+        parent_p.write_text(json.dumps({"status": "running", "completed": 250, "total": 300}), encoding="utf-8")
+        register("q_total", parent_p)
+
+        _, _, rows_o = render("o", "q_total", 100, nonblock=True)
+        heads = [t for t, _ in rows_o if "[" in t and ("] q_total" in t or "] z_running" in t or "] a_done" in t or "] m_done" in t)]
+        self.assertEqual(len(heads), 4)
+        self.assertIn("[1] q_total", heads[0])
+        self.assertNotIn("└─", heads[0])
+        self.assertIn("└─", heads[1])
+        self.assertIn("[2] z_running", heads[1])
+        self.assertIn("[3] a_done", heads[2])
+        self.assertIn("[4] m_done", heads[3])
+
+        # Single detail view should not indent child heading
+        _, _, rows_d = render("d", "z_running", 100)
+        self.assertTrue(any("[2] z_running" in t and "└─" not in t for t, _ in rows_d))
+
 
 if __name__ == "__main__":
     unittest.main()

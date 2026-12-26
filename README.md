@@ -3,7 +3,7 @@
 A lightweight, read-only terminal monitor for background experiments (ML training, evaluation, sweeps, and batch jobs).
 
 - **Zero-code tracking**: start your experiment as usual, open `xp`, and press **`A`** (or run `xp scan`) to auto-discover running GPU/Python jobs, track PIDs, elapsed time, VRAM (GiB), and redirected logs—no code changes required.
-- **Exact progress bars & smart logs**: optionally write a tiny atomic `status.json` (or use `ProgressWriter`) for live bars, ETA, aligned metric tables, and queues. Logs auto-strip ANSI codes, collapse `\r` progress bars, highlight errors/warnings, and surface failure causes directly in the overview.
+- **Exact progress bars & smart logs**: optionally write a tiny atomic `status.json` (or use `ProgressWriter`) for live bars, ETA, aligned metric tables, and queues. Multi-task queues (nested `status.json` directories or `parent` field) automatically pin parent jobs at the top with indented subtasks; logs auto-strip ANSI codes, collapse `\r` progress bars, highlight errors/warnings, and surface failure causes in the overview.
 - **Zero required dependencies**: runs on the Python standard library (`curses`, `json`, `os`). Optionally install `psutil` for CPU/RAM and process-tree VRAM metrics.
 - **Non-intrusive & cross-platform**: no daemon, zero GPU memory usage, never signals your jobs. Works on Linux/macOS, SSH, `tmux`/`screen`, and read-only sandboxes.
 
