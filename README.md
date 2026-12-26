@@ -43,7 +43,9 @@ That's it—no code changes needed. `xp` finds your running GPU / Python jobs (c
 
 ## Optional: Exact Progress Bars & Metrics
 
-For live percentage bars, ETA, and metric tables, report progress from Python with `ProgressWriter`:
+For live percentage bars, ETA, and metric tables, `xp` reads a `status.json` file that your job periodically overwrites. Two ways to produce it:
+
+- **Python (`ProgressWriter`, recommended)**: automatically writes `status.json` (including PID, speed, ETA) and registers the job with `xp`:
 
 ```python
 from exp_progress import ProgressWriter
@@ -53,7 +55,7 @@ with ProgressWriter("resnet50", total=100) as pw:
         pw.update(completed=step, stage="train", metrics={"loss": round(1.0 / step, 4)})
 ```
 
-Or register any existing `status.json` manually:
+- **Any language / script**: periodically write `status.json` yourself (see schema below) and register it once:
 
 ```bash
 xp add resnet50 /abs/path/to/status.json --log /abs/path/to/train.log --session exp1
@@ -94,7 +96,7 @@ xp clear            # Remove all entries (processes, files & logs stay intact)
 
 ## `status.json` Schema (Example)
 
-Only `status`, `completed`, and `total` are required; include other fields only if needed:
+Example snapshot of a live `status.json` (overwritten periodically by your job; only `status`, `completed`, and `total` are required):
 
 ```json
 {
